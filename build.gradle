@@ -1,0 +1,150 @@
+// Mobile Tweaks —— Mindustry 移动端操作优化 Mod
+// 构建方式：先在本地 Mindustry 仓库执行 `core:jar`，再在本目录执行 `.\gradlew.bat build`。
+// 产物 build/libs/MindustryMobileTweaks-<version>.jar 同时包含：
+//   - mod.hjson
+//   - classes（桌面/JVM 可用）
+//   - classes.dex（Android 端 Mod 加载器所需）
+// 需要 Android SDK（ANDROID_HOME / ANDROID_SDK_ROOT，或默认的 %LOCALAPPDATA%\Android\Sdk），
+// 其中包含 build-tools（d8）和任一 android-* platform（android.jar）。
+// 无 SDK 时可加 -PskipDex 只编译桌面版 jar。
+
+plugins {
+    id 'java'
+}
+
+group = 'mobiletweaks'
+version = '0.1.0'
+
+repositories {
+    mavenCentral()
+    maven { url 'https://jitpack.io' }
+}
+
+java {
+    sourceCompatibility = JavaVersion.VERSION_17
+    targetCompatibility = JavaVersion.VERSION_17
+}
+
+sourceSets {
+    main {
+        // 源码直接放在 src/mobiletweaks/ 下，保持 Mindustry Mod 常见布局
+        java.srcDirs = ['src']
+        resources.srcDirs = []
+    }
+}
+
+// 与本地 Mindustry fork 保持同一 Arc 版本（见 Mindustry/gradle.properties 中的 archash）
+def arcHash = project.findProperty('archash') ?: '2f367c89060e89f743982012fba27c932736b050'
+def mindustryRepo = file(project.findProperty('mindustryDir') ?: '../Mindustry')
+def mindustryCoreJar = file("${mindustryRepo}/core/build/libs/core-release.jar")
+
+dependencies {
+    // 只编译不打包：运行时由游戏本体提供这些类
+    compileOnly "com.github.Anuken.Arc:arc-core:${arcHash}"
+    compileOnly files(mindustryCoreJar)
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+    options.release = 17
+}
+
+tasks.register('checkMindustryJar') {
+    doLast {
+        if (!mindustryCoreJar.exists()) {
+            throw new GradleException("找不到本地 Mindustry core jar：${mindustryCoreJar}\n" +
+                    "请先在 Mindustry 源码目录执行 core:jar 构建（例如使用已缓存的 Gradle 8.14.1 wrapper），" +
+                    "或使用 -PmindustryDir=<Mindustry 路径> 指定源码目录。")
+        }
+    }
+}
+
+tasks.named('compileJava') {
+    dependsOn 'checkMindustryJar'
+}
+
+// ---------------- Android SDK / dex 打包 ----------------
+
+def resolveSdkRoot = {
+    def fromEnv = System.getenv('ANDROID_HOME') ?: System.getenv('ANDROID_SDK_ROOT')
+    if (fromEnv) return new File(fromEnv)
+    def localAppData = System.getenv('LOCALAPPDATA') ?: "${System.getProperty('user.home')}/AppData/Local"
+    def fallback = new File(localAppData, 'Android/Sdk')
+    return fallback.exists() ? fallback : null
+}
+
+// 取版本号最大的目录（例如 build-tools/36.1.0、platforms/android-36）
+def latestDir = { File parent, Closure<Boolean> accept ->
+    if (parent == null || !parent.isDirectory()) return null
+    def dirs = parent.listFiles()?.findAll { it.isDirectory() && accept(it) } ?: []
+    dirs.sort { a, b -> b.name <=> a.name }
+    return dirs.isEmpty() ? null : dirs.first()
+}
+
+def sdkRoot = resolveSdkRoot()
+def androidBuildTools = sdkRoot ? latestDir(new File(sdkRoot, 'build-tools')) { new File(it, 'd8.bat').exists() || new File(it, 'd8').exists() } : null
+def androidPlatform = sdkRoot ? latestDir(new File(sdkRoot, 'platforms')) { new File(it, 'android.jar').exists() } : null
+def isWindows = System.getProperty('os.name').toLowerCase().contains('windows')
+def dexDir = layout.buildDirectory.dir('dex')
+
+tasks.register('dex') {
+    dependsOn 'classes'
+    onlyIf { !project.hasProperty('skipDex') }
+    inputs.files(sourceSets.main.output.classesDirs)
+    inputs.file(mindustryCoreJar)
+    outputs.file(dexDir.map { it.file('classes.dex') })
+
+    doLast {
+        if (sdkRoot == null || androidBuildTools == null || androidPlatform == null) {
+            throw new GradleException(
+                    "未找到可用的 Android SDK（需要 build-tools 中的 d8 和 platforms/android-*/android.jar）。\n" +
+                    "请安装 Android SDK 并设置环境变量 ANDROID_HOME（或 ANDROID_SDK_ROOT，默认查找 %LOCALAPPDATA%\\Android\\Sdk）；\n" +
+                    "如只需桌面版 jar，可加参数 -PskipDex。")
+        }
+
+        def d8 = new File(androidBuildTools, isWindows ? 'd8.bat' : 'd8')
+        def androidJar = new File(androidPlatform, 'android.jar')
+        def outDir = dexDir.get().asFile
+        delete outDir
+        outDir.mkdirs()
+
+        def classFiles = sourceSets.main.output.classesDirs.files.collectMany { dir ->
+            fileTree(dir) { include '**/*.class' }.files
+        }.sort { it.path }
+        if (classFiles.isEmpty()) {
+            throw new GradleException("没有找到编译后的 class 文件，无法生成 classes.dex")
+        }
+
+        // 把 Mindustry core 与 Arc 等编译依赖作为 classpath 传给 d8（仅用于类型解析，不会被打进 dex）
+        def libs = configurations.compileClasspath.files.findAll { it.exists() }
+        def cmd = []
+        if (isWindows) cmd += ['cmd', '/c']
+        cmd += [d8.absolutePath, '--output', outDir.absolutePath, '--min-api', '21', '--lib', androidJar.absolutePath]
+        libs.each { lib -> cmd += ['--classpath', lib.absolutePath] }
+        cmd += classFiles.collect { it.absolutePath }
+
+        logger.lifecycle("d8 (${androidBuildTools.name}) -> ${outDir}")
+        exec {
+            commandLine cmd
+        }
+        if (!new File(outDir, 'classes.dex').exists()) {
+            throw new GradleException("d8 执行完成但未生成 ${outDir}/classes.dex")
+        }
+    }
+}
+
+jar {
+    archiveBaseName = 'MindustryMobileTweaks'
+    dependsOn 'dex'
+    // mod.hjson 放在 jar 根目录，并附带编译后的类文件与 Android 用的 classes.dex
+    from(rootDir) {
+        include 'mod.hjson'
+    }
+    from(sourceSets.main.output) {
+        include '**/*.class'
+    }
+    from(dexDir) {
+        include 'classes.dex'
+    }
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+}

@@ -1,0 +1,99 @@
+# Mobile Tweaks（Mindustry 移动端操作优化 Mod）
+
+纯客户端 Java Mod，通过替换 `Control.input` 的 `InputHandler`（`MobileInput` 子类）来优化移动端操作，不改动服务端逻辑，可单端使用。
+
+## 已实现功能
+
+### 1. 单击建筑 → 打开对应建造分类菜单（不自动选中方块）
+
+在正常游玩状态（未选方块、未进入放置 / 拆除 / 指挥 / 示意图 / 重建 / 连线等模式、没有弹窗或键盘）下，**单击场景中的一座建筑**：
+
+
+
+* 自动打开建造 HUD，并把建造面板切到该建筑方块所在的分类（例如 配送 / 生产 / 电力 / 防御……）；
+
+* **不会**自动选中该方块、不会修改 `input.block`/`lastConfig`，也不会进入放置模式；
+
+* 打开菜单后，在建造菜单里点击对应方块图标才会真正选中该方块并进入放置模式；
+
+* 吞掉这次点击，不触发原版建筑点击交互；双击仍保留原版行为：若紧接着收到第二击（`count >= 2`），会回滚单击时临时切换的菜单状态，再交给原版 `MobileInput.tap` 处理（双击炮台/单位进入控制，双击普通建筑打开配置/库存等）。
+
+限制与行为说明：
+
+
+
+* 残骸 / 建造中的建筑会用其目标方块（`ConstructBuild.current`）判断分类与可建造性；处于迷雾、未解锁或当前环境不可放置的方块不打开菜单，此时行为与原版一致。
+
+* 只处理 “可见且可放置” 的方块；核心（Core）等不可建造建筑不会触发。
+
+* 仅在移动端生效（`Vars.mobile` 为 true）。
+
+## 后续规划
+
+
+
+* 功能 2：双击建筑直接进入该建筑的放置模式（连续建造）；
+
+* 功能 3：常态按住拖拽框选建筑，然后选择复制 / 拆除 / 修复（基于 `InputHandler.rebuildArea`、`removeSelection`、`useSchematic` 等接口）。
+
+## 项目结构
+
+
+
+```
+MindustryMobileTweaks/
+├── build.gradle                 # 编译配置，依赖本地 Mindustry core jar + Arc
+├── settings.gradle
+├── gradle/wrapper/              # Gradle 8.14.1 wrapper
+├── gradlew / gradlew.bat
+├── mod.hjson                    # Mod 元信息（main: mobiletweaks.MobileTweaksMod）
+└── src/mobiletweaks/
+    ├── MobileTweaksMod.java     # Mod 入口：init() 中替换 Control.input
+    └── MobileTweaksInput.java   # MobileInput 子类：tap() 中实现单击拾取 + 打开菜单
+```
+
+## 构建
+
+
+
+1. 先构建本地 Mindustry core jar（本仓库 fork，要求 JDK 17+）：
+
+
+
+```
+cd ..\Mindustry
+..\DemoGame\gradlew.bat --no-daemon core:jar
+```
+
+产物：`Mindustry/core/build/libs/core-release.jar`。若目录不同，可在下方命令加 `-PmindustryDir=<路径>`。
+
+
+
+1. 编译 Mod（自动调用 Android SDK 的 `d8` 生成 `classes.dex` 并打进 jar）：
+
+
+
+```
+cd ..\MindustryMobileTweaks
+.\gradlew.bat --no-daemon build
+```
+
+
+
+* 需要 Android SDK：环境变量 `ANDROID_HOME` / `ANDROID_SDK_ROOT`，或默认路径 `%LOCALAPPDATA%\Android\Sdk`；SDK 内需有 `build-tools`（含 `d8`）和 `platforms/android-*/android.jar`。
+
+* 产物：`build/libs/MindustryMobileTweaks-0.1.0.jar`，jar 根目录同时含 `mod.hjson`、`mobiletweaks/*.class` 和 `classes.dex`（Android 端 Mod 加载器使用）。
+
+* 没有 Android SDK 时可加 `-PskipDex` 只生成桌面 / 类文件版 jar。
+
+## 安装与测试
+
+
+
+* **版本兼容**：目标为 Mindustry v8；`mod.hjson` 声明 `minGameVersion: 154`（v8 对含 Java 代码的 Mod 的最低要求），手机端 build 160.9 满足加载条件（160 >= 154）。
+
+* **桌面端测试**：需在桌面强制开启移动端模式（`Vars.testMobile` 需在 `Vars.init` 前生效，或用启动参数 / 调试环境），否则 `Vars.mobile == false` 不会生效。
+
+* **Android 安装**：直接使用构建出的 `MindustryMobileTweaks-0.1.0.jar`（内含 `classes.dex`），复制到游戏的 `mods/` 目录（例如 Android 的 `Android/data/mindustry.android/files/mods`），重启游戏即可。
+
+* 验证方式：进入一张地图，地面放几座不同分类的建筑，切回空手（未选方块）状态单击建筑，应看到该方块被选中且建造菜单切换到对应分类，再单击地面即可放置。

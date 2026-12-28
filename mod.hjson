@@ -1,0 +1,8 @@
+name: mobile-tweaks
+displayName: Mobile Tweaks
+author: issenxiao
+description: 移动端操作优化：单击建筑打开对应建造菜单（不自动选中方块）。后续将支持双击建造、长按框选批量操作。
+version: 0.1.0
+minGameVersion: 154
+hidden: true
+main: mobiletweaks.MobileTweaksMod

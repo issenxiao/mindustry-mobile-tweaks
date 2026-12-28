@@ -1,0 +1,10 @@
+# Gradle / Java
+.gradle/
+build/
+out/
+*.iml
+.idea/
+*.log
+
+# 本地编译产物
+core-release.jar
