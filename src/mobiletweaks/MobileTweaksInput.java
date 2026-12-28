@@ -2,9 +2,13 @@ package mobiletweaks;
 
 import arc.Core;
 import arc.input.KeyCode;
+import arc.math.Mathf;
+import arc.math.geom.Point2;
 import arc.math.geom.Vec2;
+import arc.struct.Seq;
 import arc.util.Time;
 import mindustry.content.Blocks;
+import mindustry.entities.units.BuildPlan;
 import mindustry.gen.Building;
 import mindustry.input.MobileInput;
 import mindustry.input.PlaceMode;
@@ -22,9 +26,10 @@ import static mindustry.Vars.*;
  * 功能 1：在常态（未选方块、未处于放置/拆除/指挥等模式）下单击一座建筑，
  * 只打开该建筑对应的建造分类菜单，不自动选中方块；
  * 之后在建造菜单中点击对应方块图标即可选中并进入放置模式。
+ * 双击仍走原版逻辑（例如双击炮台进入控制），第二击时回滚菜单状态。
  *
- * 双击仍走原版逻辑（例如双击炮台进入控制）：第一次点击会记录双击候选并暂时切换菜单，
- * 若紧接着收到双击的第二击，则回滚菜单状态后交给 MobileInput.tap 处理。
+ * 功能 2：长按拖动摆放传送带类方块（block.conveyorPlacement）时，路径跟随手指形成折线，
+ * 每格传送带自动朝向下一格，在转角处自动转向。
  */
 public class MobileTweaksInput extends MobileInput{
     /** 双击判定窗口（毫秒），需与 Arc GestureDetector 的 tapCountInterval（0.5s）匹配。 */
@@ -38,6 +43,16 @@ public class MobileTweaksInput extends MobileInput{
     private boolean previousShown;
     private boolean previousLogicHideHud;
     private boolean previousCategoryChanged;
+
+    // ---------------- 传送带折线拖动状态 ----------------
+    /** 当前拖拽形成的折线路径（相邻格子）。 */
+    private final Seq<Point2> conveyorPath = new Seq<>();
+    /** 是否正在跟踪本次长按拖拽的传送带路径。 */
+    private boolean conveyorPathActive;
+    /** 当前路径主轴：-1 未定，0 水平，1 垂直。 */
+    private int conveyorAxis = -1;
+    /** 当前主轴段起点的另一轴坐标，用于判断垂直方向是否明显偏离（形成转角）。 */
+    private int conveyorAnchorX, conveyorAnchorY;
 
     @Override
     public boolean tap(float x, float y, int count, KeyCode button){
@@ -64,10 +79,70 @@ public class MobileTweaksInput extends MobileInput{
     }
 
     @Override
+    public boolean longPress(float x, float y){
+        // 新的长按手势开始：先禁止旧的折线跟踪，避免 super.longPress 内部调用 updateLine 时混入旧路径
+        conveyorPathActive = false;
+        conveyorPath.clear();
+        conveyorAxis = -1;
+
+        boolean result = super.longPress(x, y);
+
+        // 仅对传送带类方块启用折线路径（长按进入 lineMode 后）
+        if(lineMode && isPlacing() && block != null && isConveyorLike(block)){
+            conveyorPath.clear();
+            conveyorPath.add(new Point2(lineStartX, lineStartY));
+            conveyorAxis = -1;
+            conveyorAnchorX = lineStartX;
+            conveyorAnchorY = lineStartY;
+            conveyorPathActive = true;
+
+            Tile cursor = cursorTile(x, y);
+            if(cursor != null){
+                extendConveyorPath(cursor.x, cursor.y);
+            }
+            rebuildConveyorLine();
+        }
+
+        return result;
+    }
+
+    @Override
+    protected void updateLine(int x1, int y1, int x2, int y2){
+        if(conveyorPathActive && lineMode && isPlacing() && block != null && isConveyorLike(block)){
+            if(conveyorPath.isEmpty()){
+                conveyorPath.add(new Point2(x1, y1));
+                conveyorAxis = -1;
+                conveyorAnchorX = x1;
+                conveyorAnchorY = y1;
+            }
+            extendConveyorPath(x2, y2);
+            rebuildConveyorLine();
+            return;
+        }
+
+        super.updateLine(x1, y1, x2, y2);
+    }
+
+    @Override
+    public void update(){
+        super.update();
+
+        // 退出连线/放置模式后清理拖拽路径
+        if(!lineMode || !isPlacing() || block == null || !isConveyorLike(block)){
+            conveyorPathActive = false;
+            conveyorPath.clear();
+            conveyorAxis = -1;
+        }
+    }
+
+    @Override
     public void reset(){
         super.reset();
         lastOpenMillis = -1;
         previousCategoryChanged = false;
+        conveyorPathActive = false;
+        conveyorPath.clear();
+        conveyorAxis = -1;
     }
 
     /** 是否处于适合“单击建筑打开建造菜单”的普通游玩状态。 */
@@ -81,13 +156,17 @@ public class MobileTweaksInput extends MobileInput{
 
     /**
      * 复刻 InputHandler.tileAt(float, float) 的屏幕坐标 -> 格子换算。
-     * 原方法为包级可见（mindustry.input 包），无法直接调用；此处调用时 block 恒为 null，
-     * 因此不需要考虑方块 offset 修正。
+     * 原方法为包级可见（mindustry.input 包），无法直接调用。
      */
     private Tile cursorTile(float x, float y){
         Vec2 pos = Core.input.mouseWorld(x, y);
+        if(selectedBlock()){
+            pos.sub(block.offset, block.offset);
+        }
         return world.tileWorld(pos.x, pos.y);
     }
+
+    // ---------------- 功能 1：单击建筑打开建造分类菜单 ----------------
 
     /**
      * 尝试打开 cursor 上建筑对应的建造分类菜单并返回 true。
@@ -142,5 +221,133 @@ public class MobileTweaksInput extends MobileInput{
             }
         }
         previousCategoryChanged = false;
+    }
+
+    // ---------------- 功能 2：传送带长按拖拽折线 + 自动转向 ----------------
+
+    /** 传送带、导管、管道、堆叠传送带等共用 conveyorPlacement 的方块。 */
+    private boolean isConveyorLike(Block b){
+        return b != null && b.conveyorPlacement;
+    }
+
+    /**
+     * 将拖拽终点扩展到 (tx, ty)，形成正交折线路径。
+     * 主轴方向保持直线；当手指在垂直方向明显偏离（>=2 格）或已停止沿主轴移动时切换主轴，形成转角。
+     */
+    private void extendConveyorPath(int tx, int ty){
+        if(conveyorPath.isEmpty()){
+            conveyorPath.add(new Point2(tx, ty));
+            conveyorAxis = -1;
+            conveyorAnchorX = tx;
+            conveyorAnchorY = ty;
+            return;
+        }
+
+        Point2 end = conveyorPath.peek();
+        int dx = tx - end.x, dy = ty - end.y;
+        if(dx == 0 && dy == 0) return;
+
+        if(conveyorAxis == -1){
+            if(dx != 0 && Math.abs(dx) >= Math.abs(dy)){
+                conveyorAxis = 0;
+                conveyorAnchorY = end.y;
+            }else{
+                conveyorAxis = 1;
+                conveyorAnchorX = end.x;
+            }
+        }
+
+        if(conveyorAxis == 0){
+            if(Math.abs(ty - conveyorAnchorY) >= 2 || (dx == 0 && ty != conveyorAnchorY)){
+                conveyorAxis = 1;
+                conveyorAnchorX = end.x;
+                stepY(ty);
+            }else{
+                stepX(tx);
+            }
+        }else{
+            if(Math.abs(tx - conveyorAnchorX) >= 2 || (dy == 0 && tx != conveyorAnchorX)){
+                conveyorAxis = 0;
+                conveyorAnchorY = end.y;
+                stepX(tx);
+            }else{
+                stepY(ty);
+            }
+        }
+    }
+
+    private void stepX(int tx){
+        while(!conveyorPath.isEmpty()){
+            Point2 p = conveyorPath.peek();
+            if(p.x == tx) break;
+            int nx = p.x + Mathf.sign(tx - p.x);
+            addTrailTile(nx, p.y);
+        }
+    }
+
+    private void stepY(int ty){
+        while(!conveyorPath.isEmpty()){
+            Point2 p = conveyorPath.peek();
+            if(p.y == ty) break;
+            int ny = p.y + Mathf.sign(ty - p.y);
+            addTrailTile(p.x, ny);
+        }
+    }
+
+    /** 添加路径格；若手指回退到已走过的格子，则截断路径到该格。 */
+    private void addTrailTile(int x, int y){
+        if(!conveyorPath.isEmpty()){
+            Point2 last = conveyorPath.peek();
+            if(last.x == x && last.y == y) return;
+        }
+
+        for(int i = 0; i < conveyorPath.size; i++){
+            Point2 p = conveyorPath.get(i);
+            if(p.x == x && p.y == y){
+                while(conveyorPath.size > i + 1){
+                    conveyorPath.remove(conveyorPath.size - 1);
+                }
+                return;
+            }
+        }
+
+        conveyorPath.add(new Point2(x, y));
+    }
+
+    /** 根据当前折线路径重建 linePlans，每格朝向下一个格子（终点沿用前一段方向）。 */
+    private void rebuildConveyorLine(){
+        linePlans.clear();
+        if(block == null || conveyorPath.isEmpty()) return;
+
+        int count = conveyorPath.size;
+        for(int i = 0; i < count; i++){
+            Point2 p = conveyorPath.get(i);
+            int rot = rotation;
+            if(i < count - 1){
+                Point2 next = conveyorPath.get(i + 1);
+                int r = Tile.relativeTo(p.x, p.y, next.x, next.y);
+                if(r != -1) rot = r;
+            }else if(i > 0){
+                Point2 prev = conveyorPath.get(i - 1);
+                int r = Tile.relativeTo(prev.x, prev.y, p.x, p.y);
+                if(r != -1) rot = r;
+            }
+
+            rotation = rot;
+            BuildPlan plan = new BuildPlan(p.x, p.y, rot, block, block.nextConfig());
+            plan.animScale = 1f;
+            linePlans.add(plan);
+        }
+
+        if(Core.settings.getBool("blockreplace")){
+            linePlans.each(plan -> {
+                Block replace = plan.block.getReplacement(plan, linePlans);
+                if(replace.unlockedNow()){
+                    plan.block = replace;
+                }
+            });
+        }
+
+        block.handlePlacementLine(linePlans);
     }
 }
