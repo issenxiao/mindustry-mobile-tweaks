@@ -41,9 +41,9 @@ import static mindustry.Vars.*;
  * 双击仍走原版逻辑（例如双击炮台进入控制），第二击时回滚菜单状态。
  *
  * 功能 2：长按拖动摆放传送带类方块（block.conveyorPlacement）时，路径跟随手指形成折线，
- * 每格传送带自动朝向下一格，在转角处自动转向。
+ * 每格传送带自动朝向下一格，在转角处自动转向；路径遇到障碍物时按直线分段自动替换为桥。
  *
- * 功能 3：点击移动端的确认建造（✓）按钮提交选中的建造计划后，自动取消当前方块选择并退出放置模式。
+ * 功能 3：点击移动端的确认（✓）按钮提交选中的建造/拆除计划后，自动退出放置模式或拆除模式。
  *
  * 功能 4：复用原版修复按钮（confirmplace）位置常驻显示，进入自动修复模式后自动重建附近建筑；
  * 禁用原版点击复制按钮切换到重建框选模式（rebuildMode）的逻辑，但保留复制建筑的示意图选择功能。
@@ -155,15 +155,20 @@ public class MobileTweaksInput extends MobileInput{
         return null;
     }
 
-    /** 确认建造后取消当前方块选择并退出放置模式；只处理普通建造，不影响拆除/蓝图/重建确认。 */
+    /** 确认建造/拆除后退出放置模式或拆除模式；不影响蓝图/重建确认。 */
     private void exitBuildModeAfterConfirm(){
-        if(schematicMode || block == null || mode != PlaceMode.placing) return;
+        if(schematicMode) return;
+
+        boolean placing = mode == PlaceMode.placing && block != null;
+        boolean breaking = mode == PlaceMode.breaking;
+        if(!placing && !breaking) return;
 
         selectPlans.clear();
         mode = PlaceMode.none;
         block = null;
         lastPlaced = null;
         lineMode = false;
+        selecting = false;
 
         conveyorPathActive = false;
         conveyorPath.clear();
@@ -540,6 +545,82 @@ public class MobileTweaksInput extends MobileInput{
             });
         }
 
-        block.handlePlacementLine(linePlans);
+        applyBridgeReplacement();
+    }
+
+    /**
+     * 原版 {@code Placement.calculateBridges} 只对首尾共线的整条直线生效，
+     * 因此折线路径需要按直线段拆分后分别调用原版 {@code block.handlePlacementLine(seg)}：
+     * 传送带/导管/管道等各自的重建与桥替换逻辑都会在每一段独立触发。
+     * 相邻两段共享转角格：若前一段已把转角格替换成桥端点则保留前一段结果，
+     * 否则采用后一段的结果（例如后一段从转角格起桥）。
+     */
+    private void applyBridgeReplacement(){
+        int count = linePlans.size;
+        if(count <= 1) return;
+        if(block == null || !isConveyorLike(block)) return;
+
+        Seq<BuildPlan> merged = new Seq<>();
+        int start = 0;
+
+        while(start < count - 1){
+            int end = start + 1;
+            Point2 startPoint = conveyorPath.get(start);
+            Point2 nextPoint = conveyorPath.get(start + 1);
+            int dir = Tile.relativeTo(startPoint.x, startPoint.y, nextPoint.x, nextPoint.y);
+
+            // 找到从 start 开始同一方向上的最长直线段 [start, end]
+            while(end + 1 < count){
+                Point2 a = conveyorPath.get(end);
+                Point2 b = conveyorPath.get(end + 1);
+                int nextDir = Tile.relativeTo(a.x, a.y, b.x, b.y);
+                if(nextDir != dir) break;
+                end++;
+            }
+
+            // 复制一份该直线段的计划，交给原版 handlePlacementLine 自动用桥替换障碍格
+            Seq<BuildPlan> segment = new Seq<>();
+            for(int i = start; i <= end; i++){
+                segment.add(copyPlan(linePlans.get(i)));
+            }
+            block.handlePlacementLine(segment);
+
+            if(merged.isEmpty()){
+                merged.addAll(segment);
+            }else{
+                // 上一段的结果末尾与当前段开头都是同一个转角格
+                BuildPlan previousCorner = merged.peek();
+                BuildPlan currentCorner = segment.first();
+                Block originalBlock = linePlans.get(start).block;
+                boolean previousReplaced = previousCorner.block != originalBlock;
+                boolean currentReplaced = currentCorner.block != originalBlock;
+
+                if(currentReplaced && !previousReplaced){
+                    merged.pop();
+                    merged.addAll(segment);
+                }else{
+                    // 保留上一段的转角格（含其可能设置的桥配置），追加当前段其余计划
+                    for(int i = 1; i < segment.size; i++){
+                        merged.add(segment.get(i));
+                    }
+                }
+            }
+
+            start = end;
+        }
+
+        // 仅剩单格时直接把原计划保留下来
+        if(merged.isEmpty()){
+            merged.addAll(linePlans);
+        }
+        linePlans.set(merged);
+    }
+
+    private BuildPlan copyPlan(BuildPlan plan){
+        BuildPlan copy = new BuildPlan(plan.x, plan.y, plan.rotation, plan.block, plan.config);
+        // BuildPlan 构造器对部分方块会调整 rotation，这里保持原规划方向不变
+        copy.rotation = plan.rotation;
+        copy.animScale = plan.animScale;
+        return copy;
     }
 }
