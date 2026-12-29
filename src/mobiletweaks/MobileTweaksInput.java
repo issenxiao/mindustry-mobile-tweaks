@@ -11,6 +11,7 @@ import arc.scene.Group;
 import arc.scene.event.ClickListener;
 import arc.scene.event.InputEvent;
 import arc.scene.ui.Button;
+import arc.scene.ui.ImageButton;
 import arc.scene.ui.layout.Table;
 import arc.struct.Seq;
 import arc.util.Time;
@@ -23,7 +24,6 @@ import mindustry.gen.Icon;
 import mindustry.input.MobileInput;
 import mindustry.input.PlaceMode;
 import mindustry.type.Category;
-import mindustry.ui.Styles;
 import mindustry.ui.fragments.PlacementFragment;
 import mindustry.world.Block;
 import mindustry.world.Build;
@@ -44,6 +44,9 @@ import static mindustry.Vars.*;
  * 每格传送带自动朝向下一格，在转角处自动转向。
  *
  * 功能 3：点击移动端的确认建造（✓）按钮提交选中的建造计划后，自动取消当前方块选择并退出放置模式。
+ *
+ * 功能 4：复用原版修复按钮（confirmplace）位置常驻显示，进入自动修复模式后自动重建附近建筑；
+ * 禁用原版点击复制按钮进入蓝图模式并弹出修复按钮的路径。
  */
 public class MobileTweaksInput extends MobileInput{
     /** 双击判定窗口（毫秒），需与 Arc GestureDetector 的 tapCountInterval（0.5s）匹配。 */
@@ -71,6 +74,8 @@ public class MobileTweaksInput extends MobileInput{
     // ---------------- 自动修复模式状态 ----------------
     /** 是否处于自动重建附近建筑模式。 */
     private boolean autoRepairMode;
+    /** 点击确认/修复按钮时，上一帧按钮是否处于“确认建造”状态（存在待确认计划）。 */
+    private boolean lastConfirmHadPlans;
     /** 上次扫描附近可重建建筑的时间。 */
     private long lastRepairScan;
     /** 自动重建扫描间隔（毫秒）。 */
@@ -106,24 +111,37 @@ public class MobileTweaksInput extends MobileInput{
     public void buildPlacementUI(Table table){
         super.buildPlacementUI(table);
 
-        // 功能 3：在移动端确认建造按钮（confirmplace）上追加监听，确认提交后退出建造模式
+        // 复用原版修复按钮（confirmplace）的位置：常驻显示，有待确认计划时显示 ✓，否则显示扳手修复按钮
         Button confirm = findButton(table, "confirmplace");
         if(confirm != null){
-            confirm.addListener(new ClickListener(){
+            ImageButton repairButton = (ImageButton)confirm;
+
+            repairButton.visible(() -> true);
+            // 覆盖原版 update 逻辑，自行维护图标/高亮/禁用状态
+            repairButton.update(() -> {
+                boolean confirmMode = !selectPlans.isEmpty();
+                lastConfirmHadPlans = confirmMode;
+
+                repairButton.getStyle().imageUp = confirmMode ? Icon.ok : Icon.wrench;
+                repairButton.setChecked(!confirmMode && autoRepairMode);
+                repairButton.setDisabled(player == null || player.dead());
+            });
+
+            repairButton.addListener(new ClickListener(){
                 @Override
                 public void clicked(InputEvent event, float x, float y){
-                    // 原版确认逻辑会同步把 selectPlans 提交到单位；延后一帧检查，避免插入到原逻辑之前
-                    Core.app.post(MobileTweaksInput.this::exitBuildModeAfterConfirm);
+                    boolean wasConfirm = lastConfirmHadPlans || !selectPlans.isEmpty();
+                    // 原版确认逻辑会同步提交/清空 selectPlans；延后一帧再按意图处理
+                    Core.app.post(() -> {
+                        if(wasConfirm){
+                            exitBuildModeAfterConfirm();
+                        }else{
+                            toggleAutoRepairMode();
+                        }
+                    });
                 }
             });
         }
-
-        // 功能 4：常驻修复按钮，进入后自动重建/修复附近建筑，不需要框选
-        table.button(Icon.wrench, Styles.clearNoneTogglei, this::toggleAutoRepairMode)
-            .update(b -> {
-                b.setChecked(autoRepairMode);
-                b.setDisabled(() -> player == null || player.dead());
-            }).name("mobtweaks-repair");
     }
 
     private Button findButton(Element root, String name){
@@ -276,6 +294,16 @@ public class MobileTweaksInput extends MobileInput{
 
     @Override
     public void update(){
+        // 禁用原版“点击复制按钮进入蓝图模式并在确认按钮位置弹出修复按钮”的逻辑；
+        // 修复按钮现由 confirmplace 常驻承担，不再依赖 schematicMode/rebuildMode。
+        if(schematicMode || rebuildMode){
+            schematicMode = false;
+            rebuildMode = false;
+            if(mode == PlaceMode.schematicSelect || mode == PlaceMode.rebuildSelect){
+                mode = PlaceMode.none;
+            }
+        }
+
         super.update();
 
         // 退出连线/放置模式后清理拖拽路径
@@ -285,9 +313,10 @@ public class MobileTweaksInput extends MobileInput{
             conveyorAxis = -1;
         }
 
-        // 自动修复模式：与放置/蓝图模式冲突时退出，否则定期扫描附近区域
+        // 自动修复模式：与放置/拆除/蓝图模式冲突时退出，否则定期扫描附近区域
         if(autoRepairMode){
-            if(state.isMenu() || player == null || player.dead() || !player.isBuilder() || block != null || schematicMode || rebuildMode){
+            if(state.isMenu() || player == null || player.dead() || !player.isBuilder()
+                || block != null || mode != PlaceMode.none || schematicMode || rebuildMode){
                 autoRepairMode = false;
             }else if(Time.timeSinceMillis(lastRepairScan) >= REPAIR_SCAN_INTERVAL){
                 lastRepairScan = Time.millis();
@@ -306,6 +335,7 @@ public class MobileTweaksInput extends MobileInput{
         conveyorAxis = -1;
         autoRepairMode = false;
         lastRepairScan = 0;
+        lastConfirmHadPlans = false;
     }
 
     /** 是否处于适合“单击建筑打开建造菜单”的普通游玩状态。 */
