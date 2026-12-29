@@ -13,7 +13,7 @@ plugins {
 }
 
 group = 'mobiletweaks'
-version = '0.1.4'
+version = '0.1.5'
 
 repositories {
     mavenCentral()
@@ -138,7 +138,7 @@ jar {
     dependsOn 'dex'
     // mod.hjson 放在 jar 根目录，并附带编译后的类文件与 Android 用的 classes.dex
     from(rootDir) {
-        include 'mod.hjson'
+        include 'mod.hjson', 'icon.png'
     }
     from(sourceSets.main.output) {
         include '**/*.class'
