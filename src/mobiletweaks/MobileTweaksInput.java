@@ -46,7 +46,7 @@ import static mindustry.Vars.*;
  * 功能 3：点击移动端的确认建造（✓）按钮提交选中的建造计划后，自动取消当前方块选择并退出放置模式。
  *
  * 功能 4：复用原版修复按钮（confirmplace）位置常驻显示，进入自动修复模式后自动重建附近建筑；
- * 禁用原版点击复制按钮进入蓝图模式并弹出修复按钮的路径。
+ * 禁用原版点击复制按钮切换到重建框选模式（rebuildMode）的逻辑，但保留复制建筑的示意图选择功能。
  */
 public class MobileTweaksInput extends MobileInput{
     /** 双击判定窗口（毫秒），需与 Arc GestureDetector 的 tapCountInterval（0.5s）匹配。 */
@@ -294,12 +294,11 @@ public class MobileTweaksInput extends MobileInput{
 
     @Override
     public void update(){
-        // 禁用原版“点击复制按钮进入蓝图模式并在确认按钮位置弹出修复按钮”的逻辑；
-        // 修复按钮现由 confirmplace 常驻承担，不再依赖 schematicMode/rebuildMode。
-        if(schematicMode || rebuildMode){
-            schematicMode = false;
+        // 禁用原版“点击复制按钮后进入重建模式（rebuildSelect）并在确认按钮位置切换为修复”的逻辑；
+        // 保留 schematicMode 让复制按钮仍可框选并复制建筑，只是修复按钮由 confirmplace 常驻承担，不再响应 rebuildMode。
+        if(rebuildMode || mode == PlaceMode.rebuildSelect){
             rebuildMode = false;
-            if(mode == PlaceMode.schematicSelect || mode == PlaceMode.rebuildSelect){
+            if(mode == PlaceMode.rebuildSelect){
                 mode = PlaceMode.none;
             }
         }
