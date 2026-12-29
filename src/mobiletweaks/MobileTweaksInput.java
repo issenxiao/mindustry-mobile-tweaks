@@ -4,6 +4,7 @@ import arc.Core;
 import arc.input.KeyCode;
 import arc.math.Mathf;
 import arc.math.geom.Point2;
+import arc.math.geom.Rect;
 import arc.math.geom.Vec2;
 import arc.scene.Element;
 import arc.scene.Group;
@@ -14,13 +15,18 @@ import arc.scene.ui.layout.Table;
 import arc.struct.Seq;
 import arc.util.Time;
 import mindustry.content.Blocks;
+import mindustry.core.World;
 import mindustry.entities.units.BuildPlan;
+import mindustry.game.Team;
 import mindustry.gen.Building;
+import mindustry.gen.Icon;
 import mindustry.input.MobileInput;
 import mindustry.input.PlaceMode;
 import mindustry.type.Category;
+import mindustry.ui.Styles;
 import mindustry.ui.fragments.PlacementFragment;
 import mindustry.world.Block;
+import mindustry.world.Build;
 import mindustry.world.Tile;
 import mindustry.world.blocks.ConstructBlock.ConstructBuild;
 
@@ -62,6 +68,16 @@ public class MobileTweaksInput extends MobileInput{
     /** 当前主轴段起点的另一轴坐标，用于判断垂直方向是否明显偏离（形成转角）。 */
     private int conveyorAnchorX, conveyorAnchorY;
 
+    // ---------------- 自动修复模式状态 ----------------
+    /** 是否处于自动重建附近建筑模式。 */
+    private boolean autoRepairMode;
+    /** 上次扫描附近可重建建筑的时间。 */
+    private long lastRepairScan;
+    /** 自动重建扫描间隔（毫秒）。 */
+    private static final float REPAIR_SCAN_INTERVAL = 500f;
+    private final Rect repairArea = new Rect();
+    private final Rect planBounds = new Rect();
+
     @Override
     public boolean tap(float x, float y, int count, KeyCode button){
         // 1) 常态单击建筑：只打开对应建造分类菜单，不选中方块
@@ -101,6 +117,13 @@ public class MobileTweaksInput extends MobileInput{
                 }
             });
         }
+
+        // 功能 4：常驻修复按钮，进入后自动重建/修复附近建筑，不需要框选
+        table.button(Icon.wrench, Styles.clearNoneTogglei, this::toggleAutoRepairMode)
+            .update(b -> {
+                b.setChecked(autoRepairMode);
+                b.setDisabled(() -> player == null || player.dead());
+            }).name("mobtweaks-repair");
     }
 
     private Button findButton(Element root, String name){
@@ -127,6 +150,83 @@ public class MobileTweaksInput extends MobileInput{
         conveyorPathActive = false;
         conveyorPath.clear();
         conveyorAxis = -1;
+    }
+
+    // ---------------- 功能 4：自动修复附近建筑 ----------------
+
+    /** 切换自动修复模式；开启时退出当前放置/蓝图状态并立即扫描一次附近建筑。 */
+    private void toggleAutoRepairMode(){
+        autoRepairMode = !autoRepairMode;
+        if(!autoRepairMode) return;
+
+        selectPlans.clear();
+        mode = PlaceMode.none;
+        block = null;
+        lastPlaced = null;
+        lineMode = false;
+        schematicMode = false;
+        rebuildMode = false;
+
+        conveyorPathActive = false;
+        conveyorPath.clear();
+        conveyorAxis = -1;
+
+        lastRepairScan = Time.millis();
+        autoRebuildNearby();
+    }
+
+    /**
+     * 扫描当前镜头附近区域，自动把可重建的已摧毁建筑/残骸加入单位建造队列。
+     * 已在队列中的位置会跳过，避免重复扫描时反复刷新队列顺序。
+     */
+    private void autoRebuildNearby(){
+        if(state.isMenu() || player == null || player.dead() || !player.isBuilder() || world == null) return;
+
+        float halfW = Core.camera.width * 0.5f / tilesize + 4f;
+        float halfH = Core.camera.height * 0.5f / tilesize + 4f;
+        int cx = World.toTile(Core.camera.position.x);
+        int cy = World.toTile(Core.camera.position.y);
+
+        int x1 = Math.max(0, cx - (int)halfW);
+        int y1 = Math.max(0, cy - (int)halfH);
+        int x2 = Math.min(world.width() - 1, cx + (int)halfW);
+        int y2 = Math.min(world.height() - 1, cy + (int)halfH);
+        if(x1 > x2 || y1 > y2) return;
+
+        repairArea.set(x1 * tilesize, y1 * tilesize, (x2 - x1 + 1) * tilesize, (y2 - y1 + 1) * tilesize);
+
+        // 1. 玩家队伍中被摧毁建筑的记录（BlockPlan）
+        for(var plan : player.team().data().plans){
+            Block b = plan.block;
+            if(b == null || !b.bounds(plan.x, plan.y, planBounds).overlaps(repairArea)) continue;
+            if(hasQueuedPlan(plan.x, plan.y)) continue;
+
+            player.unit().addBuild(new BuildPlan(plan.x, plan.y, plan.rotation, b, plan.config));
+        }
+
+        // 2. 残骸建筑（Team.derelict）直接修复重建
+        if(state.rules.editor || player.team() == Team.derelict) return;
+        for(int x = x1; x <= x2; x++){
+            for(int y = y1; y <= y2; y++){
+                Tile tile = world.tileBuilding(x, y);
+                if(tile == null || tile.build == null) continue;
+
+                Building build = tile.build;
+                // 多格建筑只在中心格处理一次
+                if(build.team != Team.derelict || build.tileX() != x || build.tileY() != y) continue;
+                if(!build.block.unlockedNowHost() || hasQueuedPlan(x, y)) continue;
+                if(!Build.validPlace(build.block, player.team(), build.tileX(), build.tileY(), build.rotation)) continue;
+
+                player.unit().addBuild(new BuildPlan(build.tileX(), build.tileY(), build.rotation, build.block, build.config()));
+            }
+        }
+    }
+
+    private boolean hasQueuedPlan(int x, int y){
+        for(BuildPlan plan : player.unit().plans()){
+            if(plan.x == x && plan.y == y) return true;
+        }
+        return false;
     }
 
     @Override
@@ -184,6 +284,16 @@ public class MobileTweaksInput extends MobileInput{
             conveyorPath.clear();
             conveyorAxis = -1;
         }
+
+        // 自动修复模式：与放置/蓝图模式冲突时退出，否则定期扫描附近区域
+        if(autoRepairMode){
+            if(state.isMenu() || player == null || player.dead() || !player.isBuilder() || block != null || schematicMode || rebuildMode){
+                autoRepairMode = false;
+            }else if(Time.timeSinceMillis(lastRepairScan) >= REPAIR_SCAN_INTERVAL){
+                lastRepairScan = Time.millis();
+                autoRebuildNearby();
+            }
+        }
     }
 
     @Override
@@ -194,6 +304,8 @@ public class MobileTweaksInput extends MobileInput{
         conveyorPathActive = false;
         conveyorPath.clear();
         conveyorAxis = -1;
+        autoRepairMode = false;
+        lastRepairScan = 0;
     }
 
     /** 是否处于适合“单击建筑打开建造菜单”的普通游玩状态。 */
