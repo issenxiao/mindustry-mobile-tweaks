@@ -38,13 +38,21 @@
 * 松手时按现有 `linePlans` 流程提交整条折线，仍支持原版的桥/交叉器替换等 `handlePlacementLine` 逻辑；
 * 其他方块的长按连线行为保持原版不变。
 
+### 3. 确认建造后退出建造模式
+
+在移动端点击确认建造（✓，`confirmplace`）提交当前选中的建造计划后：
+
+* 自动取消当前方块选择（`block = null`）并退出放置模式（`mode = none`）；
+* 清理 `selectPlans`、连线状态与传送带折线跟踪状态；
+* 只影响普通建造，不影响拆除模式、蓝图/重建确认等原版行为。
+
 ## 后续规划
 
 
 
-* 功能 3：双击建筑直接进入该建筑的放置模式（连续建造）；
+* 功能 4：双击建筑直接进入该建筑的放置模式（连续建造）；
 
-* 功能 4：常态按住拖拽框选建筑，然后选择复制 / 拆除 / 修复（基于 `InputHandler.rebuildArea`、`removeSelection`、`useSchematic` 等接口）。
+* 功能 5：常态按住拖拽框选建筑，然后选择复制 / 拆除 / 修复（基于 `InputHandler.rebuildArea`、`removeSelection`、`useSchematic` 等接口）。
 
 ## 项目结构
 

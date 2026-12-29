@@ -5,6 +5,12 @@ import arc.input.KeyCode;
 import arc.math.Mathf;
 import arc.math.geom.Point2;
 import arc.math.geom.Vec2;
+import arc.scene.Element;
+import arc.scene.Group;
+import arc.scene.event.ClickListener;
+import arc.scene.event.InputEvent;
+import arc.scene.ui.Button;
+import arc.scene.ui.layout.Table;
 import arc.struct.Seq;
 import arc.util.Time;
 import mindustry.content.Blocks;
@@ -30,6 +36,8 @@ import static mindustry.Vars.*;
  *
  * 功能 2：长按拖动摆放传送带类方块（block.conveyorPlacement）时，路径跟随手指形成折线，
  * 每格传送带自动朝向下一格，在转角处自动转向。
+ *
+ * 功能 3：点击移动端的确认建造（✓）按钮提交选中的建造计划后，自动取消当前方块选择并退出放置模式。
  */
 public class MobileTweaksInput extends MobileInput{
     /** 双击判定窗口（毫秒），需与 Arc GestureDetector 的 tapCountInterval（0.5s）匹配。 */
@@ -76,6 +84,49 @@ public class MobileTweaksInput extends MobileInput{
         }
 
         return super.tap(x, y, count, button);
+    }
+
+    @Override
+    public void buildPlacementUI(Table table){
+        super.buildPlacementUI(table);
+
+        // 功能 3：在移动端确认建造按钮（confirmplace）上追加监听，确认提交后退出建造模式
+        Button confirm = findButton(table, "confirmplace");
+        if(confirm != null){
+            confirm.addListener(new ClickListener(){
+                @Override
+                public void clicked(InputEvent event, float x, float y){
+                    // 原版确认逻辑会同步把 selectPlans 提交到单位；延后一帧检查，避免插入到原逻辑之前
+                    Core.app.post(MobileTweaksInput.this::exitBuildModeAfterConfirm);
+                }
+            });
+        }
+    }
+
+    private Button findButton(Element root, String name){
+        if(root instanceof Button b && name.equals(root.name)) return b;
+        if(root instanceof Group g){
+            for(Element child : g.getChildren()){
+                Button found = findButton(child, name);
+                if(found != null) return found;
+            }
+        }
+        return null;
+    }
+
+    /** 确认建造后取消当前方块选择并退出放置模式；只处理普通建造，不影响拆除/蓝图/重建确认。 */
+    private void exitBuildModeAfterConfirm(){
+        if(schematicMode || block == null || mode != PlaceMode.placing) return;
+
+        selectPlans.clear();
+        mode = PlaceMode.none;
+        block = null;
+        lastPlaced = null;
+        lineMode = false;
+
+        conveyorPathActive = false;
+        conveyorPath.clear();
+        conveyorAxis = -1;
     }
 
     @Override

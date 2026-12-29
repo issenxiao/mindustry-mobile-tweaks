@@ -1,8 +1,8 @@
 name: mobile-tweaks
 displayName: Mobile Tweaks
 author: issenxiao
-description: 移动端操作优化：单击建筑打开对应建造菜单（不自动选中方块）；长按拖动摆放传送带时沿手指折线自动转向。
-version: 0.1.0
+description: 移动端操作优化：单击建筑打开对应建造菜单（不自动选中方块）；长按拖动摆放传送带时沿手指折线自动转向；确认建造后自动退出放置模式。
+version: 0.1.1
 minGameVersion: 154
 java: true
 main: mobiletweaks.MobileTweaksMod
