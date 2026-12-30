@@ -47,6 +47,8 @@ import static mindustry.Vars.*;
  *
  * 功能 4：复用原版修复按钮（confirmplace）位置常驻显示，进入自动修复模式后自动重建附近建筑；
  * 禁用原版点击复制按钮切换到重建框选模式（rebuildMode）的逻辑，但保留复制建筑的示意图选择功能。
+ *
+ * 功能 5：蓝图或待建任务（selectPlans）的拖拽平移改为长按后再拖动，普通按下拖动不再误移动计划。
  */
 public class MobileTweaksInput extends MobileInput{
     /** 双击判定窗口（毫秒），需与 Arc GestureDetector 的 tapCountInterval（0.5s）匹配。 */
@@ -82,9 +84,31 @@ public class MobileTweaksInput extends MobileInput{
     private static final float REPAIR_SCAN_INTERVAL = 500f;
     private final Rect repairArea = new Rect();
     private final Rect planBounds = new Rect();
+    private final Rect planHitTile = new Rect();
+    private final Rect planHitBounds = new Rect();
+    /** 本次手势是否由“长按蓝图/待建任务”触发，用于吞掉长按后未拖动就松手产生的 tap，避免误删计划。 */
+    private boolean planLongPressActive;
+
+    @Override
+    public boolean touchDown(int screenX, int screenY, int pointer, KeyCode button){
+        boolean wasSelecting = selecting;
+        if(pointer == 0) planLongPressActive = false;
+        boolean result = super.touchDown(screenX, screenY, pointer, button);
+
+        // 禁用原版“按下未确认计划立刻开始拖拽”的行为：
+        // 只有长按计划后（longPress 中）才把 selecting 置为 true，之后 pan() 才平移蓝图/待建任务。
+        // 多指按下时若已处于长按拖拽状态，保持 selecting 不被打断。
+        selecting = pointer != 0 && wasSelecting;
+        return result;
+    }
 
     @Override
     public boolean tap(float x, float y, int count, KeyCode button){
+        // 长按计划后松开（未拖动）时 GestureDetector 仍可能回调 tap，这里消费掉以免误删计划
+        if(planLongPressActive){
+            planLongPressActive = false;
+            return false;
+        }
         // 1) 常态单击建筑：只打开对应建造分类菜单，不选中方块
         if(count == 1 && isNormalState()){
             Tile cursor = cursorTile(x, y);
@@ -259,6 +283,14 @@ public class MobileTweaksInput extends MobileInput{
         conveyorPath.clear();
         conveyorAxis = -1;
 
+        // 蓝图预览或待确认的待建任务：长按后进入拖拽平移状态，而不是立即触发原版长按逻辑
+        if(canStartPlanDrag(x, y)){
+            planLongPressActive = true;
+            selecting = true;
+            shiftDeltaX = shiftDeltaY = 0f;
+            return false;
+        }
+
         boolean result = super.longPress(x, y);
 
         // 仅对传送带类方块启用折线路径（长按进入 lineMode 后）
@@ -278,6 +310,28 @@ public class MobileTweaksInput extends MobileInput{
         }
 
         return result;
+    }
+
+    /** 当前长按位置是否落在待确认的非拆除计划上（蓝图预览或待建任务）。 */
+    private boolean canStartPlanDrag(float x, float y){
+        if(state.isMenu() || player == null || player.dead() || locked()) return false;
+        if(Core.scene.hasMouse(x, y) || schematicMode || rebuildMode || commandMode || lineMode) return false;
+        if(mode == PlaceMode.schematicSelect || mode == PlaceMode.rebuildSelect) return false;
+
+        Tile cursor = cursorTile(x, y);
+        if(cursor == null) return false;
+
+        planHitTile.setSize(tilesize).setCenter(cursor.worldx(), cursor.worldy());
+        for(BuildPlan plan : selectPlans){
+            if(plan.breaking) continue;
+            Tile tile = plan.tile();
+            if(tile == null) continue;
+
+            planHitBounds.setSize(plan.block.size * tilesize);
+            planHitBounds.setCenter(tile.worldx() + plan.block.offset, tile.worldy() + plan.block.offset);
+            if(planHitTile.overlaps(planHitBounds)) return true;
+        }
+        return false;
     }
 
     @Override
@@ -340,6 +394,9 @@ public class MobileTweaksInput extends MobileInput{
         autoRepairMode = false;
         lastRepairScan = 0;
         lastConfirmHadPlans = false;
+        selecting = false;
+        shiftDeltaX = shiftDeltaY = 0f;
+        planLongPressActive = false;
     }
 
     /** 是否处于适合“单击建筑打开建造菜单”的普通游玩状态。 */
