@@ -1,8 +1,8 @@
 name: mobile-tweaks
 displayName: Mobile Tweaks
 author: issenxiao
-description: 移动端操作优化：单击建筑打开对应建造菜单；传送带折线拖动自动转向与遇障碍自动架桥；确认建造/拆除后退出对应模式；常驻修复按钮自动重建附近建筑；蓝图/待建任务长按拖拽。
-version: 0.1.8
+description: 移动端操作优化：单击建筑打开对应建造菜单；传送带折线拖动自动转向与遇障碍自动架桥；确认建造/拆除后退出对应模式；常驻修复按钮自动重建附近建筑；蓝图/待建任务长按拖拽；核心点击保留库存显示。
+version: 0.1.9
 minGameVersion: 154
 java: true
 main: mobiletweaks.MobileTweaksMod

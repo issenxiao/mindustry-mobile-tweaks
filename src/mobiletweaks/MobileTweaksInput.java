@@ -29,6 +29,7 @@ import mindustry.world.Block;
 import mindustry.world.Build;
 import mindustry.world.Tile;
 import mindustry.world.blocks.ConstructBlock.ConstructBuild;
+import mindustry.world.blocks.storage.CoreBlock;
 
 import static mindustry.Vars.*;
 
@@ -38,6 +39,7 @@ import static mindustry.Vars.*;
  * 功能 1：在常态（未选方块、未处于放置/拆除/指挥等模式）下单击一座建筑，
  * 只打开该建筑对应的建造分类菜单，不自动选中方块；
  * 之后在建造菜单中点击对应方块图标即可选中并进入放置模式。
+ * 核心（CoreBlock）例外：不拦截，交由原版点击显示核心库存/配置。
  * 双击仍走原版逻辑（例如双击炮台进入控制），第二击时回滚菜单状态。
  *
  * 功能 2：长按拖动摆放传送带类方块（block.conveyorPlacement）时，路径跟随手指形成折线，
@@ -431,7 +433,8 @@ public class MobileTweaksInput extends MobileInput{
         if(build == null || build.inFogTo(player.team())) return false;
 
         Block target = build instanceof ConstructBuild c ? c.current : build.block;
-        if(target == null || target == Blocks.air || !target.isVisible() || !canPick(target)) return false;
+        // 核心不进入“单击建筑打开建造分类菜单”逻辑，交给原版点击以显示核心库存/配置
+        if(target == null || target == Blocks.air || target instanceof CoreBlock || !target.isVisible() || !canPick(target)) return false;
 
         lastOpenMillis = Time.millis();
         openBuildMenu(target);
