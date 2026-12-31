@@ -16,6 +16,7 @@ import arc.scene.ui.layout.Table;
 import arc.struct.Seq;
 import arc.util.Time;
 import mindustry.content.Blocks;
+import mindustry.content.Fx;
 import mindustry.core.World;
 import mindustry.entities.units.BuildPlan;
 import mindustry.game.Team;
@@ -29,6 +30,10 @@ import mindustry.world.Block;
 import mindustry.world.Build;
 import mindustry.world.Tile;
 import mindustry.world.blocks.ConstructBlock.ConstructBuild;
+import mindustry.world.blocks.distribution.Conveyor;
+import mindustry.world.blocks.distribution.Duct;
+import mindustry.world.blocks.distribution.StackConveyor;
+import mindustry.world.blocks.liquid.Conduit;
 import mindustry.world.blocks.storage.CoreBlock;
 
 import static mindustry.Vars.*;
@@ -293,6 +298,14 @@ public class MobileTweaksInput extends MobileInput{
             return false;
         }
 
+        // 常态下长按已建成的传送带：自动选择其可用的升级传送带并生成升级蓝图（如基础传送带 -> 钛传送带）
+        if(isNormalState() && !Core.scene.hasMouse(x, y)){
+            Tile cursor = cursorTile(x, y);
+            if(cursor != null && startConveyorUpgrade(cursor)){
+                return false;
+            }
+        }
+
         boolean result = super.longPress(x, y);
 
         // 仅对传送带类方块启用折线路径（长按进入 lineMode 后）
@@ -482,6 +495,111 @@ public class MobileTweaksInput extends MobileInput{
 
     // ---------------- 功能 2：传送带长按拖拽折线 + 自动转向 ----------------
 
+    /**
+     * 常态下长按一座己方已建成的传送带类方块：自动挑选其可用的下一档升级方块，
+     * 进入该方块的放置模式并生成升级蓝图预览（长按后继续拖动可沿路径批量升级）。
+     */
+    private boolean startConveyorUpgrade(Tile cursor){
+        Building build = cursor.build;
+        if(build == null || build.team != player.team() || build.inFogTo(player.team())) return false;
+
+        Block existing = build.block;
+        if(!isConveyorLike(existing)) return false;
+
+        Block upgrade = findAvailableConveyorUpgrade(existing);
+        if(upgrade == null) return false;
+
+        block = upgrade;
+        lastBlock = upgrade;
+        mode = PlaceMode.placing;
+        rotation = build.rotation;
+        lineStartX = cursor.x;
+        lineStartY = cursor.y;
+        lastLineX = cursor.x;
+        lastLineY = cursor.y;
+        lineMode = true;
+
+        conveyorPath.clear();
+        conveyorPath.add(new Point2(cursor.x, cursor.y));
+        conveyorAxis = -1;
+        conveyorAnchorX = cursor.x;
+        conveyorAnchorY = cursor.y;
+        conveyorPathActive = true;
+        rebuildConveyorLine();
+
+        if(!state.isPaused()){
+            Fx.tapBlock.at(cursor.worldx() + upgrade.offset, cursor.worldy() + upgrade.offset, upgrade.size);
+        }
+        return true;
+    }
+
+    /** 查找现有传送带类方块当前已解锁、可放置且可替换它的最低一档升级方块。 */
+    private Block findAvailableConveyorUpgrade(Block existing){
+        int family = conveyorFamily(existing);
+        if(family == -1) return null;
+
+        Block best = null;
+        for(Block candidate : content.blocks()){
+            if(candidate == existing || !isConveyorLike(candidate) || conveyorFamily(candidate) != family) continue;
+            if(!candidate.isVisible() || !candidate.unlockedNowHost() || !candidate.placeablePlayer
+                || !candidate.environmentBuildable() || !candidate.supportsEnv(state.rules.env)) continue;
+            if(!candidate.canReplace(existing)) continue;
+            // 只接受比现有方块更高一档的升级候选
+            if(compareConveyorTier(existing, candidate, family) <= 0) continue;
+
+            if(best == null || compareConveyorTier(candidate, best, family) < 0){
+                best = candidate;
+            }
+        }
+        return best;
+    }
+
+    /** 传送带类方块所属的可升级家族：普通传送带 / 堆叠传送带 / 导管（物品管道）/ 液体管道。 */
+    private int conveyorFamily(Block block){
+        if(block instanceof Conveyor) return 0;
+        if(block instanceof StackConveyor) return 1;
+        if(block instanceof Duct) return 2;
+        if(block instanceof Conduit) return 3;
+        return -1;
+    }
+
+    /** 同家族内比较方块档位，返回值 < 0 表示 a 档位低于 b。 */
+    private int compareConveyorTier(Block a, Block b, int family){
+        int c;
+        switch(family){
+            case 0 -> {
+                c = Float.compare(((Conveyor)a).displayedSpeed, ((Conveyor)b).displayedSpeed);
+                if(c != 0) return c;
+                return Integer.compare(a.health, b.health);
+            }
+            case 1 -> {
+                c = Float.compare(((StackConveyor)a).speed, ((StackConveyor)b).speed);
+                if(c != 0) return c;
+                c = Integer.compare(a.itemCapacity, b.itemCapacity);
+                if(c != 0) return c;
+                return Integer.compare(a.health, b.health);
+            }
+            case 2 -> {
+                Duct da = (Duct)a, db = (Duct)b;
+                c = Boolean.compare(da.armored, db.armored);
+                if(c != 0) return c;
+                c = Float.compare(da.speed, db.speed);
+                if(c != 0) return c;
+                return Integer.compare(a.health, b.health);
+            }
+            case 3 -> {
+                c = Float.compare(a.liquidCapacity, b.liquidCapacity);
+                if(c != 0) return c;
+                c = Float.compare(a.liquidPressure, b.liquidPressure);
+                if(c != 0) return c;
+                c = Boolean.compare(((Conduit)a).leaks, ((Conduit)b).leaks);
+                if(c != 0) return c;
+                return Integer.compare(a.health, b.health);
+            }
+        }
+        return 0;
+    }
+
     /** 传送带、导管、管道、堆叠传送带等共用 conveyorPlacement 的方块。 */
     private boolean isConveyorLike(Block b){
         return b != null && b.conveyorPlacement;
@@ -606,23 +724,6 @@ public class MobileTweaksInput extends MobileInput{
         }
 
         applyBridgeReplacement();
-
-        // 已建成的传送带类方块不再生成替换/升级蓝图：长按已建造的传送带或拖拽经过它们时，
-        // 只在这些格子上通过，不为它们添加待建计划（避免出现升级/覆盖蓝图）。
-        for(int i = linePlans.size - 1; i >= 0; i--){
-            if(isExistingConveyorReplacement(linePlans.get(i))){
-                linePlans.remove(i);
-            }
-        }
-    }
-
-    /** 该计划是否只是在替换/升级一座已经建成的传送带类方块。 */
-    private boolean isExistingConveyorReplacement(BuildPlan plan){
-        if(plan == null || plan.breaking || block == null || !isConveyorLike(block)) return false;
-        Tile tile = world.tile(plan.x, plan.y);
-        if(tile == null || tile.build == null) return false;
-        Block existing = tile.build.block;
-        return existing != null && isConveyorLike(existing) && block.canReplace(existing);
     }
 
     /**
