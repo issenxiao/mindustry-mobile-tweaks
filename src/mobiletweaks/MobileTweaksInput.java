@@ -13,6 +13,7 @@ import arc.scene.event.InputEvent;
 import arc.scene.ui.Button;
 import arc.scene.ui.ImageButton;
 import arc.scene.ui.layout.Table;
+import arc.struct.ObjectSet;
 import arc.struct.Seq;
 import arc.util.Time;
 import mindustry.content.Blocks;
@@ -75,6 +76,8 @@ public class MobileTweaksInput extends MobileInput{
     private final Seq<Point2> conveyorPath = new Seq<>();
     /** 是否正在跟踪本次长按拖拽的传送带路径。 */
     private boolean conveyorPathActive;
+    /** 本次连线是否为长按已建成传送带自动生成整条升级链，锁定路径不被拖拽改写。 */
+    private boolean conveyorChainLocked;
     /** 当前路径主轴：-1 未定，0 水平，1 垂直。 */
     private int conveyorAxis = -1;
     /** 当前主轴段起点的另一轴坐标，用于判断垂直方向是否明显偏离（形成转角）。 */
@@ -202,6 +205,7 @@ public class MobileTweaksInput extends MobileInput{
         selecting = false;
 
         conveyorPathActive = false;
+        conveyorChainLocked = false;
         conveyorPath.clear();
         conveyorAxis = -1;
     }
@@ -222,6 +226,7 @@ public class MobileTweaksInput extends MobileInput{
         rebuildMode = false;
 
         conveyorPathActive = false;
+        conveyorChainLocked = false;
         conveyorPath.clear();
         conveyorAxis = -1;
 
@@ -287,6 +292,7 @@ public class MobileTweaksInput extends MobileInput{
     public boolean longPress(float x, float y){
         // 新的长按手势开始：先禁止旧的折线跟踪，避免 super.longPress 内部调用 updateLine 时混入旧路径
         conveyorPathActive = false;
+        conveyorChainLocked = false;
         conveyorPath.clear();
         conveyorAxis = -1;
 
@@ -298,10 +304,12 @@ public class MobileTweaksInput extends MobileInput{
             return false;
         }
 
-        // 常态下长按已建成的传送带：自动选择其可用的升级传送带并生成升级蓝图（如基础传送带 -> 钛传送带）
+        // 常态下：开火/手动射击仅对空白地面长按生效；
+        // 长按已建成的传送带会优先尝试生成整条传送带的升级蓝图，其他建筑或非空白格直接吞掉长按。
         if(isNormalState() && !Core.scene.hasMouse(x, y)){
             Tile cursor = cursorTile(x, y);
-            if(cursor != null && startConveyorUpgrade(cursor)){
+            if(cursor != null && !isBlankGround(cursor)){
+                startConveyorUpgrade(cursor);
                 return false;
             }
         }
@@ -351,6 +359,9 @@ public class MobileTweaksInput extends MobileInput{
 
     @Override
     protected void updateLine(int x1, int y1, int x2, int y2){
+        // 自动整条升级链的蓝图已固定，避免长按后手指轻微滑动改写整条升级计划
+        if(conveyorChainLocked) return;
+
         if(conveyorPathActive && lineMode && isPlacing() && block != null && isConveyorLike(block)){
             if(conveyorPath.isEmpty()){
                 conveyorPath.add(new Point2(x1, y1));
@@ -382,6 +393,7 @@ public class MobileTweaksInput extends MobileInput{
         // 退出连线/放置模式后清理拖拽路径
         if(!lineMode || !isPlacing() || block == null || !isConveyorLike(block)){
             conveyorPathActive = false;
+            conveyorChainLocked = false;
             conveyorPath.clear();
             conveyorAxis = -1;
         }
@@ -404,6 +416,7 @@ public class MobileTweaksInput extends MobileInput{
         lastOpenMillis = -1;
         previousCategoryChanged = false;
         conveyorPathActive = false;
+        conveyorChainLocked = false;
         conveyorPath.clear();
         conveyorAxis = -1;
         autoRepairMode = false;
@@ -495,42 +508,123 @@ public class MobileTweaksInput extends MobileInput{
 
     // ---------------- 功能 2：传送带长按拖拽折线 + 自动转向 ----------------
 
+    /** 是否为空白地面（没有建筑，也没有墙体/岩石等方块）。 */
+    private boolean isBlankGround(Tile tile){
+        return tile != null && tile.build == null && tile.block() == Blocks.air;
+    }
+
     /**
      * 常态下长按一座己方已建成的传送带类方块：自动挑选其可用的下一档升级方块，
-     * 进入该方块的放置模式并生成升级蓝图预览（长按后继续拖动可沿路径批量升级）。
+     * 沿该传送带链向前后追踪到起点与终点，生成覆盖整条连续传送带的升级蓝图。
      */
     private boolean startConveyorUpgrade(Tile cursor){
         Building build = cursor.build;
         if(build == null || build.team != player.team() || build.inFogTo(player.team())) return false;
 
         Block existing = build.block;
-        if(!isConveyorLike(existing)) return false;
+        int family = conveyorFamily(existing);
+        if(!isConveyorLike(existing) || family == -1) return false;
 
         Block upgrade = findAvailableConveyorUpgrade(existing);
         if(upgrade == null) return false;
+
+        Seq<Building> chain = traceConveyorChain(build, upgrade, family);
+        if(chain.isEmpty()) return false;
 
         block = upgrade;
         lastBlock = upgrade;
         mode = PlaceMode.placing;
         rotation = build.rotation;
-        lineStartX = cursor.x;
-        lineStartY = cursor.y;
+
+        Building first = chain.first();
+        lineStartX = first.tileX();
+        lineStartY = first.tileY();
         lastLineX = cursor.x;
         lastLineY = cursor.y;
         lineMode = true;
 
         conveyorPath.clear();
-        conveyorPath.add(new Point2(cursor.x, cursor.y));
+        linePlans.clear();
+        for(Building part : chain){
+            conveyorPath.add(new Point2(part.tileX(), part.tileY()));
+            BuildPlan plan = new BuildPlan(part.tileX(), part.tileY(), part.rotation, upgrade, upgrade.nextConfig());
+            // 保留每格传送带原本的朝向，避免在终点或转弯处被路径方向改成错误朝向
+            plan.rotation = part.rotation;
+            plan.animScale = 1f;
+            linePlans.add(plan);
+        }
+
         conveyorAxis = -1;
-        conveyorAnchorX = cursor.x;
-        conveyorAnchorY = cursor.y;
+        conveyorAnchorX = lineStartX;
+        conveyorAnchorY = lineStartY;
         conveyorPathActive = true;
-        rebuildConveyorLine();
+        conveyorChainLocked = true;
 
         if(!state.isPaused()){
             Fx.tapBlock.at(cursor.worldx() + upgrade.offset, cursor.worldy() + upgrade.offset, upgrade.size);
         }
         return true;
+    }
+
+    /** 从长按的传送带向两端追踪整条连续的同类传送带链，返回顺序为起点 -> 终点。 */
+    private Seq<Building> traceConveyorChain(Building pressed, Block upgrade, int family){
+        ObjectSet<Building> visited = new ObjectSet<>();
+        Seq<Building> before = new Seq<>();
+        visited.add(pressed);
+
+        Building current = pressed;
+        while(true){
+            Building prev = findConveyorPredecessor(current, upgrade, family, visited);
+            if(prev == null) break;
+            before.add(prev);
+            visited.add(prev);
+            current = prev;
+        }
+
+        Seq<Building> chain = new Seq<>();
+        for(int i = before.size - 1; i >= 0; i--){
+            chain.add(before.get(i));
+        }
+        chain.add(pressed);
+
+        current = pressed;
+        while(true){
+            Building next = findConveyorSuccessor(current, upgrade, family, visited);
+            if(next == null) break;
+            visited.add(next);
+            chain.add(next);
+            current = next;
+        }
+        return chain;
+    }
+
+    /** 查找输出方向指向 current 的上一格同类传送带（即向起点方向追踪）。 */
+    private Building findConveyorPredecessor(Building current, Block upgrade, int family, ObjectSet<Building> visited){
+        Tile tile = current.tile;
+        if(tile == null || tile.build != current) return null;
+
+        for(int dir = 0; dir < 4; dir++){
+            Tile near = tile.nearby(dir);
+            if(near == null || near.build == null) continue;
+            Building b = near.build;
+            if(b == current || visited.contains(b) || b.team != current.team) continue;
+            if(!isConveyorLike(b.block) || conveyorFamily(b.block) != family || !upgrade.canReplace(b.block)) continue;
+            if(b.front() == current) return b;
+        }
+        return null;
+    }
+
+    /** 沿当前传送带的输出方向查找下一格同类传送带（即向终点方向追踪）。 */
+    private Building findConveyorSuccessor(Building current, Block upgrade, int family, ObjectSet<Building> visited){
+        Tile tile = current.tile;
+        if(tile == null || tile.build != current) return null;
+
+        Tile nextTile = tile.nearby(current.rotation);
+        if(nextTile == null || nextTile.build == null) return null;
+        Building b = nextTile.build;
+        if(b == current || visited.contains(b) || b.team != current.team) return null;
+        if(!isConveyorLike(b.block) || conveyorFamily(b.block) != family || !upgrade.canReplace(b.block)) return null;
+        return b;
     }
 
     /** 查找现有传送带类方块当前已解锁、可放置且可替换它的最低一档升级方块。 */
