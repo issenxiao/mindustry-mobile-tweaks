@@ -606,6 +606,23 @@ public class MobileTweaksInput extends MobileInput{
         }
 
         applyBridgeReplacement();
+
+        // 已建成的传送带类方块不再生成替换/升级蓝图：长按已建造的传送带或拖拽经过它们时，
+        // 只在这些格子上通过，不为它们添加待建计划（避免出现升级/覆盖蓝图）。
+        for(int i = linePlans.size - 1; i >= 0; i--){
+            if(isExistingConveyorReplacement(linePlans.get(i))){
+                linePlans.remove(i);
+            }
+        }
+    }
+
+    /** 该计划是否只是在替换/升级一座已经建成的传送带类方块。 */
+    private boolean isExistingConveyorReplacement(BuildPlan plan){
+        if(plan == null || plan.breaking || block == null || !isConveyorLike(block)) return false;
+        Tile tile = world.tile(plan.x, plan.y);
+        if(tile == null || tile.build == null) return false;
+        Block existing = tile.build.block;
+        return existing != null && isConveyorLike(existing) && block.canReplace(existing);
     }
 
     /**
