@@ -306,7 +306,9 @@ public class MobileTweaksInput extends MobileInput{
 
         // 常态下：开火/手动射击仅对空白地面长按生效；
         // 长按已建成的传送带会优先尝试生成整条传送带的升级蓝图，其他建筑或非空白格直接吞掉长按。
-        if(isNormalState() && !Core.scene.hasMouse(x, y)){
+        // 注意：这里不能沿用 isNormalState() 的 hasKeyboard/hasDialog 限制，移动端 HUD 控件可能保留焦点，
+        // 会导致长按传送带时被误判为非常态而跳过升级逻辑。
+        if(isFreeLongPressState() && !Core.scene.hasMouse(x, y)){
             Tile cursor = cursorTile(x, y);
             if(cursor != null && !isBlankGround(cursor)){
                 startConveyorUpgrade(cursor);
@@ -432,6 +434,17 @@ public class MobileTweaksInput extends MobileInput{
         if(state.isMenu() || locked() || state.isEditor()) return false;
         if(player == null || player.dead() || !player.isBuilder()) return false;
         if(Core.scene.hasDialog() || Core.scene.hasKeyboard()) return false;
+        if(commandMode || schematicMode || rebuildMode || lineMode || selecting) return false;
+        return mode == PlaceMode.none && block == null;
+    }
+
+    /**
+     * 常态长按判定（空白开火 / 长按传送带升级）：只排除原版长按会排除的菜单、死亡、锁定、
+     * 未选方块等状态，不检查 HUD 键盘/对话框焦点，避免移动端控件焦点导致长按升级失效。
+     */
+    private boolean isFreeLongPressState(){
+        if(state.isMenu() || locked() || state.isEditor()) return false;
+        if(player == null || player.dead()) return false;
         if(commandMode || schematicMode || rebuildMode || lineMode || selecting) return false;
         return mode == PlaceMode.none && block == null;
     }
