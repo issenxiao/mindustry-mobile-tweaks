@@ -31,10 +31,12 @@ import mindustry.world.Block;
 import mindustry.world.Build;
 import mindustry.world.Tile;
 import mindustry.world.blocks.ConstructBlock.ConstructBuild;
+import mindustry.world.blocks.defense.Wall;
 import mindustry.world.blocks.distribution.Conveyor;
 import mindustry.world.blocks.distribution.Duct;
 import mindustry.world.blocks.distribution.StackConveyor;
 import mindustry.world.blocks.liquid.Conduit;
+import mindustry.world.blocks.production.Drill;
 import mindustry.world.blocks.storage.CoreBlock;
 
 import static mindustry.Vars.*;
@@ -311,7 +313,7 @@ public class MobileTweaksInput extends MobileInput{
         if(isFreeLongPressState() && !Core.scene.hasMouse(x, y)){
             Tile cursor = cursorTile(x, y);
             if(cursor != null && !isBlankGround(cursor)){
-                startConveyorUpgrade(cursor);
+                startBuildingUpgrade(cursor);
                 return false;
             }
         }
@@ -524,6 +526,188 @@ public class MobileTweaksInput extends MobileInput{
     /** 是否为空白地面（没有建筑，也没有墙体/岩石等方块）。 */
     private boolean isBlankGround(Tile tile){
         return tile != null && tile.build == null && tile.block() == Blocks.air;
+    }
+
+    /**
+     * 常态下长按己方已建成的建筑，尝试生成其快速升级蓝图：
+     * - 传送带类：自动升级整条连续传送带链；
+     * - 墙体：升级与按住墙体相连的同类墙体群；
+     * - 钻头：升级为同尺寸的下一档钻头。
+     */
+    private boolean startBuildingUpgrade(Tile cursor){
+        Building build = cursor.build;
+        if(build == null || build.team != player.team() || build.inFogTo(player.team())) return false;
+
+        Block existing = build.block;
+        if(isConveyorLike(existing)){
+            return startConveyorUpgrade(cursor);
+        }
+
+        if(existing instanceof Wall){
+            Block upgrade = findWallUpgrade(existing);
+            if(upgrade == null) return false;
+            Seq<Building> walls = collectConnectedWalls(build, existing, upgrade);
+            return beginReplacementPlans(upgrade, walls, build);
+        }
+
+        if(existing instanceof Drill){
+            Block upgrade = findDrillUpgrade(existing);
+            if(upgrade == null) return false;
+            return beginReplacementPlans(upgrade, Seq.with(build), build);
+        }
+
+        return false;
+    }
+
+    /** 直接把一组同尺寸建筑的替换计划加入待确认列表，并进入升级方块的放置模式。 */
+    private boolean beginReplacementPlans(Block upgrade, Seq<Building> targets, Building anchor){
+        selectPlans.clear();
+        for(Building part : targets){
+            if(part == null || part.team != player.team() || !upgrade.canReplace(part.block)) continue;
+            BuildPlan plan = new BuildPlan(part.tileX(), part.tileY(), part.rotation, upgrade, part.config());
+            plan.rotation = part.rotation;
+            plan.animScale = 1f;
+            selectPlans.add(plan);
+        }
+        if(selectPlans.isEmpty()) return false;
+
+        block = upgrade;
+        lastBlock = upgrade;
+        mode = PlaceMode.placing;
+        rotation = anchor.rotation;
+        lastPlaced = null;
+
+        if(!state.isPaused()){
+            Fx.tapBlock.at(anchor.x, anchor.y, upgrade.size);
+        }
+        return true;
+    }
+
+    /** 查找墙体的下一档升级方块：优先使用原版线性升级链，模组墙体按防御属性取下一档。 */
+    private Block findWallUpgrade(Block existing){
+        Block next = nextVanillaWall(existing);
+        if(next != null && canUseUpgrade(existing, next)) return next;
+
+        Wall wall = (Wall)existing;
+        Block best = null;
+        for(Block candidate : content.blocks()){
+            if(candidate == existing || !(candidate instanceof Wall) || candidate.size != existing.size) continue;
+            if(!canUseUpgrade(existing, candidate)) continue;
+            Wall cw = (Wall)candidate;
+            if(wallCompare(wall, cw) <= 0) continue;
+            if(best == null || wallCompare((Wall)best, cw) > 0){
+                best = candidate;
+            }
+        }
+        return best;
+    }
+
+    private Block nextVanillaWall(Block existing){
+        if(existing == Blocks.copperWall) return Blocks.titaniumWall;
+        if(existing == Blocks.titaniumWall) return Blocks.plastaniumWall;
+        if(existing == Blocks.plastaniumWall) return Blocks.thoriumWall;
+        if(existing == Blocks.thoriumWall) return Blocks.phaseWall;
+        if(existing == Blocks.phaseWall) return Blocks.surgeWall;
+
+        if(existing == Blocks.copperWallLarge) return Blocks.titaniumWallLarge;
+        if(existing == Blocks.titaniumWallLarge) return Blocks.plastaniumWallLarge;
+        if(existing == Blocks.plastaniumWallLarge) return Blocks.thoriumWallLarge;
+        if(existing == Blocks.thoriumWallLarge) return Blocks.phaseWallLarge;
+        if(existing == Blocks.phaseWallLarge) return Blocks.surgeWallLarge;
+
+        if(existing == Blocks.berylliumWall) return Blocks.tungstenWall;
+        if(existing == Blocks.tungstenWall) return Blocks.carbideWall;
+        if(existing == Blocks.carbideWall) return Blocks.reinforcedSurgeWall;
+
+        if(existing == Blocks.berylliumWallLarge) return Blocks.tungstenWallLarge;
+        if(existing == Blocks.tungstenWallLarge) return Blocks.carbideWallLarge;
+        if(existing == Blocks.carbideWallLarge) return Blocks.reinforcedSurgeWallLarge;
+        return null;
+    }
+
+    private int wallCompare(Wall a, Wall b){
+        int c = Float.compare(a.armor, b.armor);
+        if(c != 0) return c;
+        c = Float.compare(a.chanceDeflect, b.chanceDeflect);
+        if(c != 0) return c;
+        c = Integer.compare(a.health, b.health);
+        if(c != 0) return c;
+        return Boolean.compare(a.insulated, b.insulated);
+    }
+
+    /** 收集与起始墙体连通（含对角相邻）的同类己方墙体。 */
+    private Seq<Building> collectConnectedWalls(Building start, Block wall, Block upgrade){
+        final int maxWalls = 512;
+        Seq<Building> found = new Seq<>();
+        ObjectSet<Building> visited = new ObjectSet<>();
+        Seq<Building> queue = new Seq<>();
+        queue.add(start);
+        visited.add(start);
+
+        for(int qi = 0; qi < queue.size && found.size < maxWalls; qi++){
+            Building cur = queue.get(qi);
+            found.add(cur);
+            int size = cur.block.size;
+            int left = cur.tileX() - (size - 1) / 2;
+            int bottom = cur.tileY() - (size - 1) / 2;
+            int right = left + size - 1;
+            int top = bottom + size - 1;
+
+            for(int x = left - 1; x <= right + 1 && found.size + queue.size - qi - 1 < maxWalls; x++){
+                for(int y = bottom - 1; y <= top + 1; y++){
+                    Tile t = world.tile(x, y);
+                    if(t == null || t.build == null) continue;
+                    Building b = t.build;
+                    if(b == cur || visited.contains(b)) continue;
+                    if(b.team != player.team() || b.block != wall) continue;
+                    if(!upgrade.canReplace(b.block)) continue;
+                    visited.add(b);
+                    queue.add(b);
+                }
+            }
+        }
+        return found;
+    }
+
+    /** 查找钻头的下一档升级方块。 */
+    private Block findDrillUpgrade(Block existing){
+        Block next = nextVanillaDrill(existing);
+        if(next != null && canUseUpgrade(existing, next)) return next;
+
+        Drill drill = (Drill)existing;
+        Block best = null;
+        for(Block candidate : content.blocks()){
+            if(candidate == existing || !(candidate instanceof Drill) || candidate.size != existing.size) continue;
+            if(!canUseUpgrade(existing, candidate)) continue;
+            Drill cd = (Drill)candidate;
+            if(drillCompare(drill, cd) <= 0) continue;
+            if(best == null || drillCompare((Drill)best, cd) > 0){
+                best = candidate;
+            }
+        }
+        return best;
+    }
+
+    private Block nextVanillaDrill(Block existing){
+        if(existing == Blocks.mechanicalDrill) return Blocks.pneumaticDrill;
+        if(existing == Blocks.pneumaticDrill) return Blocks.laserDrill;
+        if(existing == Blocks.laserDrill) return Blocks.blastDrill;
+        return null;
+    }
+
+    private int drillCompare(Drill a, Drill b){
+        int c = Integer.compare(a.tier, b.tier);
+        if(c != 0) return c;
+        c = Float.compare(b.drillTime, a.drillTime); // drillTime 越短档位越高
+        if(c != 0) return c;
+        return Integer.compare(a.health, b.health);
+    }
+
+    private boolean canUseUpgrade(Block existing, Block candidate){
+        return candidate != null && candidate != existing
+            && candidate.isVisible() && candidate.unlockedNowHost() && candidate.placeablePlayer
+            && candidate.environmentBuildable() && candidate.supportsEnv(state.rules.env)
+            && candidate.canReplace(existing);
     }
 
     /**
