@@ -594,7 +594,8 @@ public class MobileTweaksInput extends MobileInput{
             if(candidate == existing || !(candidate instanceof Wall) || candidate.size != existing.size) continue;
             if(!canUseUpgrade(existing, candidate)) continue;
             Wall cw = (Wall)candidate;
-            if(wallCompare(wall, cw) <= 0) continue;
+            // compare < 0 表示 a 档位低于 b，因此只有候选严格高于现有墙体才是升级
+            if(wallCompare(wall, cw) >= 0) continue;
             if(best == null || wallCompare((Wall)best, cw) > 0){
                 best = candidate;
             }
@@ -680,7 +681,8 @@ public class MobileTweaksInput extends MobileInput{
             if(candidate == existing || !(candidate instanceof Drill) || candidate.size != existing.size) continue;
             if(!canUseUpgrade(existing, candidate)) continue;
             Drill cd = (Drill)candidate;
-            if(drillCompare(drill, cd) <= 0) continue;
+            // compare < 0 表示 a 档位低于 b，因此只有候选严格高于现有钻头才是升级
+            if(drillCompare(drill, cd) >= 0) continue;
             if(best == null || drillCompare((Drill)best, cd) > 0){
                 best = candidate;
             }
@@ -835,8 +837,8 @@ public class MobileTweaksInput extends MobileInput{
             if(!candidate.isVisible() || !candidate.unlockedNowHost() || !candidate.placeablePlayer
                 || !candidate.environmentBuildable() || !candidate.supportsEnv(state.rules.env)) continue;
             if(!candidate.canReplace(existing)) continue;
-            // 只接受比现有方块更高一档的升级候选
-            if(compareConveyorTier(existing, candidate, family) <= 0) continue;
+            // compare < 0 表示 existing 档位低于 candidate，因此只有候选严格高于现有方块才是升级
+            if(compareConveyorTier(existing, candidate, family) >= 0) continue;
 
             if(best == null || compareConveyorTier(candidate, best, family) < 0){
                 best = candidate;
